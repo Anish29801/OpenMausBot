@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { ModelCatalog, ProviderInstance } from "../contracts.ts";
+import { ensureOllamaRunning } from "./ollama-daemon.ts";
 import { isContextName, pickedName, servedModel, serveWithWindow } from "./ollama-context.ts";
 
 export interface LocalHost {
@@ -96,7 +97,10 @@ export function withLocalContext(instance: ProviderInstance): ProviderInstance {
     sendTurn: async (input) => {
       const sep = input.model?.indexOf(INJECT_SEP) ?? -1;
       const host = sep > 0 ? HOST_BY_ID.get(input.model!.slice(0, sep)) : undefined;
-      if (host && isOllamaHost(host.id)) await serveWithWindow(hostOrigin(host), input.model!.slice(sep + INJECT_SEP.length));
+      if (host && isOllamaHost(host.id)) {
+        await ensureOllamaRunning(hostOrigin(host));
+        await serveWithWindow(hostOrigin(host), input.model!.slice(sep + INJECT_SEP.length));
+      }
       return adapter.sendTurn(input);
     },
   };

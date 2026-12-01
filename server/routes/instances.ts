@@ -30,7 +30,8 @@ import {
 import { updateClaudeCli } from "../claude-update.ts";
 import { persistableInstanceConfigs, saveConfig, withInstanceCli, type AppConfig } from "../config.ts";
 import { addEndpoint, addEndpointSchema, changeEndpointAddress, endpointBaseUrl, endpointModelsReadable, isAddedEndpoint, localServerAlreadyAdded, withEndpointUrls } from "../openai-compat-endpoints.ts";
-import { findOllama, probeOllama } from "../drivers/ollama.ts";
+import { ensureOllamaRunning, isLocalOllamaOrigin } from "../drivers/ollama-daemon.ts";
+import { findOllama, OLLAMA_LOCAL_URLS, onOllamaPort, probeOllama } from "../drivers/ollama.ts";
 import type { InstanceConfigMap, ModelSelection, ProviderInstance } from "../contracts.ts";
 import { removeAntigravityProfile } from "../drivers/antigravity-acp.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
@@ -143,7 +144,12 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       const asked = url.searchParams.get("url")?.trim();
       const address = asked ? endpointBaseUrl(asked) : null;
       if (asked && !address) return json(res, 400, { error: "Enter an http or https address, such as http://127.0.0.1:11434." });
-      return json(res, 200, { status: address ? await probeOllama(address) : await findOllama() });
+      let status = address ? await probeOllama(address) : await findOllama();
+      if (status.state === "not-running" && (!address || (isLocalOllamaOrigin(address) && onOllamaPort(address)))) {
+        const started = await ensureOllamaRunning(address ?? OLLAMA_LOCAL_URLS[0]!);
+        if (started.running) status = address ? await probeOllama(address) : await findOllama();
+      }
+      return json(res, 200, { status });
     }
     // How many engines could start a bot now, never which: the check an update makes that the new version still can
     // (deploy/update.sh), which a shared server lets a local caller without a session make (SERVICE_ALLOW).

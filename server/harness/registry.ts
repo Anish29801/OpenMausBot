@@ -7,6 +7,7 @@ import { withBotMemoryCap } from "../bot-memory-cap.ts";
 import { engineMemory as memoryGate, withEngineMemory } from "../engine-memory.ts";
 import { withEngineHomes } from "../engine-homes/engine-homes.ts";
 import { withLocalContext } from "../drivers/local-inject.ts";
+import { stopAllManagedOllama } from "../drivers/ollama-daemon.ts";
 import { engineStatusFile, snapshotFrom } from "./engine-status-file.ts";
 import {
   CALM_FAILURES_BELIEVED, cliPresent, heldSnapshot, inconclusiveFailure, PERSON_CHECK_MS, PROBE_QUEUE_WAIT_MS, PROBE_RETRY_MS, PROMPT_RETRIES, PROMPT_RETRY_MS,
@@ -739,6 +740,7 @@ export class ProviderRegistry {
     for (const { off } of this.turns.values()) off();
     this.turns.clear();
     await Promise.allSettled(this.instances().map((i) => i.dispose()));
+    await stopAllManagedOllama();
     this.byId.clear();
     this.cliByInstance.clear();
     this.lastSnapshots.clear();

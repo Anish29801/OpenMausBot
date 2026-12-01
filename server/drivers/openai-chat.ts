@@ -128,6 +128,8 @@ interface RuntimeOptions<Config> {
   /** A model on this machine or network: read a tool call it wrote as text, stop it repeating itself, and send it back
    * to fix a failed call instead of ending the turn on it. */
   localModel?: boolean;
+  /** Optional cleanup hook run when this driver instance is disposed. */
+  onDispose?: () => Promise<void> | void;
 }
 const usageFrom = (usage: CompletionJson["usage"]): Usage | null => {
   const cachedInput = usage?.prompt_tokens_details?.cached_tokens;
@@ -991,6 +993,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       for (const turn of turns) turn.abort.abort();
       await Promise.all(turns.map((turn) => turn.done));
       listeners.clear();
+      await options.onDispose?.();
     },
   };
 }

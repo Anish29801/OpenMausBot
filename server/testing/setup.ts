@@ -29,6 +29,8 @@ delete process.env.PI_CODING_AGENT_DIR;
 for (const name of ["OMB_EVENT_LOG_BATCH_LINES", "OMB_EVENT_LOG_QUEUE_BYTES", "OMB_EVENT_LOG_QUEUE_EVENTS", "OMB_EVENT_LOG_DRAIN_THREADS"]) delete process.env[name];
 // No server in a test downloads the project's announcement cards; its tests hand the store a fake fetch.
 process.env.OMB_DISABLE_ANNOUNCEMENTS = "1";
+// Tests that use closed ephemeral ports must not spawn the host's Ollama daemon unless they opt in.
+process.env.OMB_DISABLE_OLLAMA_AUTOSTART ??= "1";
 // Named explicitly although homedir() already covers it: the device tests delete this directory wholesale.
 process.env.OMB_COMPANION_DIR = join(home, ".openmausbot-companion");
 

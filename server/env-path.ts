@@ -72,6 +72,8 @@ function windowsKnownDirs(): string[] {
     join(home, "go", "bin"),
     join(programFiles, "Docker", "Docker", "resources", "bin"), // Docker Desktop installer
     join(programFiles, "RedHat", "Podman"), // Podman installer, also run by Podman Desktop
+    join(localAppData, "Programs", "Ollama"), // Ollama Windows installer
+    join(programFiles, "Ollama"), // Ollama system-wide Windows install
   ];
 }
 
