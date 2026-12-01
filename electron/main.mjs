@@ -343,6 +343,22 @@ async function stopUtilityServer(proc, timeoutMs = UTILITY_SERVER_STOP_TIMEOUT_M
   if (!proc) return true;
   const exited = utilityServerExits.get(proc);
   if (!exited) return false;
+  if (process.platform === "win32" && typeof proc.postMessage === "function") {
+    try {
+      proc.postMessage({ type: "openmausbot:shutdown" });
+    } catch {
+    }
+    const graceMs = Math.max(0, timeoutMs - 500);
+    let graceTimer;
+    const settled = await Promise.race([
+      exited.then(() => true),
+      new Promise((resolve) => {
+        graceTimer = setTimeout(() => resolve(false), graceMs);
+        graceTimer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(graceTimer));
+    if (settled) return true;
+  }
   try {
     proc.kill();
   } catch {
