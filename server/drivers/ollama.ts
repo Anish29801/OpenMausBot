@@ -100,6 +100,9 @@ export function answeredAsOllama(url: string): boolean | undefined {
   return answered.get(ollamaOrigin(url));
 }
 
+const SHOW_CACHE_MS = 5 * 60_000;
+const showCache = new Map<string, { at: number; chat: boolean; caps: Partial<OllamaModel> }>();
+
 export interface ProbeOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
@@ -138,11 +141,19 @@ export async function probeOllama(url: string, options: ProbeOptions = {}): Prom
   if (!models) return { state: "unreachable", url: origin, models: [], problem: "not-ollama" };
   if (options.capabilities) {
     const asked = await Promise.all(models.map(async (model) => {
+      const cacheKey = `${origin}\n${model.name}`;
+      const cached = showCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < SHOW_CACHE_MS) {
+        return cached.chat ? { ...model, ...cached.caps } : null;
+      }
       try {
         const response = await ask("/api/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: model.name }) });
         if (!response.ok) return model;
         const show: unknown = await response.json();
-        return answersChats(show) ? { ...model, ...showCapabilities(show) } : null;
+        const chat = answersChats(show);
+        const caps = chat ? showCapabilities(show) : {};
+        showCache.set(cacheKey, { at: Date.now(), chat, caps });
+        return chat ? { ...model, ...caps } : null;
       } catch {
         return model;
       }
@@ -184,4 +195,5 @@ export function isOllamaServer(config: unknown): boolean {
 
 export function forgetOllamaAnswers(): void {
   answered.clear();
+  showCache.clear();
 }

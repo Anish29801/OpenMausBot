@@ -5,6 +5,7 @@ import { onWorkspaceServer, operatorEnvKey } from "../credential-env.ts";
 import { isLoopback } from "../provider-key-check.ts";
 import { lmStudioV1Catalog } from "./local-inject.ts";
 import { isContextName, isOllama, pickedName, serveWithWindow } from "./ollama-context.ts";
+import { acquireOllama, DEFAULT_OLLAMA_KEEP_ALIVE, ensureOllamaRunning, isLocalOllamaOrigin, ollamaAutoStartEnabled, releaseOllama, warmOllamaModel } from "./ollama-daemon.ts";
 import { isOllamaServer, OLLAMA_PLACEHOLDER_KEY, ollamaOrigin, ollamaUnavailable, onOllamaPort, probeOllama, thinkingEffort, type OllamaModel, type OllamaStatus } from "./ollama.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
 import { decodeReasoningEfforts, reasoningBody, reasoningCatalog, reasoningChoices, rememberReasoning, waitForCatalog, type ReasoningChoices } from "./compat-reasoning.ts";
@@ -246,12 +247,41 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       wire: isOpenRouterOrigin(config.url) ? "nested" : "flat",
     });
     const fact = (model: string) => facts.get(model) ?? facts.get(`${model}:latest`);
+    const localOllama = input.enabled !== false && isLocalOllamaOrigin(config.url) && (config.catalog === "ollama" || onOllamaPort(config.url));
+    const localOrigin = ollamaOrigin(config.url);
+    let leaseHeld = false;
+    let leaseReleased = false;
+    let disposed = false;
+    const releaseLocalOllama = async () => {
+      if (!leaseHeld || leaseReleased) return;
+      leaseReleased = true;
+      await releaseOllama(localOrigin);
+    };
+    const ensureLocalOllama = async () => {
+      if (!localOllama || disposed) return;
+      if (!leaseHeld) {
+        leaseHeld = true;
+        await acquireOllama(localOrigin);
+        if (disposed) await releaseLocalOllama();
+      } else {
+        await ensureOllamaRunning(localOrigin);
+      }
+    };
     let ollama: { at: number; status: Promise<OllamaStatus> } | null = null;
     const checkOllama = () => {
-      if (!ollama || Date.now() - ollama.at > OLLAMA_STATUS_MS) ollama = { at: Date.now(), status: probeOllama(config.url, { key: apiKey, timeoutMs: 3_000 }) };
+      if (!ollama || Date.now() - ollama.at > OLLAMA_STATUS_MS) {
+        ollama = {
+          at: Date.now(),
+          status: (async () => {
+            if (localOllama) await ensureLocalOllama();
+            return probeOllama(config.url, { key: apiKey, timeoutMs: 3_000 });
+          })(),
+        };
+      }
       return ollama.status;
     };
     const listOllama = async (): Promise<boolean> => {
+      if (localOllama) await ensureLocalOllama();
       if (!await answersAsOllama()) return false;
       const status = await probeOllama(config.url, { key: apiKey, timeoutMs: 8_000, capabilities: true });
       ollama = { at: Date.now(), status: Promise.resolve(status) };
@@ -265,6 +295,14 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       }));
       if (config.model && !options.some((model) => model.id === config.model)) options.unshift({ id: config.model, label: config.model, custom: true });
       catalog = { default: config.model ?? options[0]?.id ?? "", options };
+      const warmTarget = config.model ?? options[0]?.id;
+      if (localOllama && warmTarget && status.state === "ready" && ollamaAutoStartEnabled({ enabled: input.enabled })) {
+        void serveWithWindow(localOrigin, warmTarget)
+          .then((served) => {
+            if (!disposed) void warmOllamaModel(localOrigin, served.model, { enabled: input.enabled });
+          })
+          .catch(() => {});
+      }
       return true;
     };
 
@@ -402,7 +440,14 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       computerUse: true,
       nudgeAnnouncedAction: true,
       models: () => reasoningCatalog(catalog, reasoningFor),
-      prepareTurn: (turn, signal) => loading && (turn.variant || isOllamaServer(config)) ? waitForCatalog(loading, signal) : undefined,
+      prepareTurn: async (turn, signal) => {
+        if (localOllama) await waitForCatalog(ensureLocalOllama(), signal);
+        if (loading && (turn.variant || isOllamaServer(config))) await waitForCatalog(loading, signal);
+      },
+      onDispose: async () => {
+        disposed = true;
+        await releaseLocalOllama();
+      },
       selectedReasoning: (model, variant) => Boolean(variant && fact(model)?.thinking?.choices.includes(variant)),
       refreshModels: fetchModels,
       imageInput: (model) => fact(model)?.vision ?? true,
@@ -424,6 +469,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         stream_options: stream ? { include_usage: true } : undefined,
         ...withEffort(thinkingEffort(fact(pickedName(model))?.thinking, variant)),
         ...apiEffort(selectedModel ?? model, variant),
+        ...(isOllamaServer(config) ? { keep_alive: process.env.OLLAMA_KEEP_ALIVE?.trim() || DEFAULT_OLLAMA_KEEP_ALIVE } : {}),
         ...(config.provider && isOpenRouterUrl(config.url)
           ? { provider: { order: [config.provider], allow_fallbacks: false } }
           : {}),

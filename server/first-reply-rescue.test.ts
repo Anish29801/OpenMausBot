@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import { DEFAULT_QUIET_NOTICE_MS } from "./drivers/acp/quiet-status.ts";
-import { createFirstReplyRescue, DEFAULT_FIRST_REPLY_NOTICE_MS } from "./first-reply-rescue.ts";
+import { createFirstReplyRescue, DEFAULT_FIRST_REPLY_NOTICE_MS, isOllamaEngine } from "./first-reply-rescue.ts";
 import type { Message } from "./store.ts";
 
 const THREAD = "thread-1";
@@ -13,7 +13,17 @@ const event = (fields: Record<string, unknown>): RuntimeEvent =>
 let currentTurn = "turn-1";
 const started = (turnId = "turn-1", threadId = THREAD) => { currentTurn = turnId; return event({ type: "turn.started", turnId, threadId }); };
 
-function harness(options: { quiet?: boolean; speaker?: { botId: string; name: string; color: string }; live?: () => boolean; leftOpen?: Message[] } = {}) {
+function harness(options: {
+  quiet?: boolean;
+  runningEngine?: string | undefined;
+  bot?: typeof BOT;
+  suppressNotice?: (turn: { instanceId: string; model?: string }) => boolean;
+  speaker?: { botId: string; name: string; color: string };
+  live?: () => boolean;
+  leftOpen?: Message[];
+} = {}) {
+  const bot = options.bot ?? BOT;
+  const runningEngine = "runningEngine" in options ? options.runningEngine : "opencodeGo";
   const rows = new Map<string, Message[]>();
   const append = vi.fn((threadId: string, message: Omit<Message, "id" | "at">) => {
     const row = { ...message, id: `m-${(rows.get(threadId)?.length ?? 0) + 1}`, at: Date.now() } as Message;
@@ -31,15 +41,16 @@ function harness(options: { quiet?: boolean; speaker?: { botId: string; name: st
     store: {
       appendMessage: append,
       patchMessage: patch,
-      botByThread: (threadId) => (threadId === THREAD ? BOT : undefined) as never,
-      bot: (id) => (id === BOT.id ? BOT : undefined) as never,
+      botByThread: (threadId) => (threadId === THREAD ? bot : undefined) as never,
+      bot: (id) => (id === bot.id ? bot : undefined) as never,
       groupByThread: () => (options.speaker ? { id: "room-1" } : undefined) as never,
     },
-    botForThread: (botId) => (botId === BOT.id ? BOT : null) as never,
+    botForThread: (botId) => (botId === bot.id ? bot : null) as never,
     speaker: () => options.speaker,
-    runningEngine: () => "opencodeGo",
+    runningEngine: () => runningEngine,
     engineName: (instanceId) => (instanceId === "opencodeGo" ? "OpenCode" : instanceId),
     quiet: () => options.quiet === true,
+    ...(options.suppressNotice ? { suppressNotice: options.suppressNotice } : {}),
     live: (_threadId, _turnId) => options.live?.() ?? true,
     leftOpen: () => (options.leftOpen ?? []).map((message) => ({ threadId: THREAD, message })),
     requests: { get: () => ({ messageId: `request-of-${currentTurn}`, turnId: currentTurn }) },
@@ -258,5 +269,49 @@ describe("first-reply rescue", () => {
     rescue.onEvent(started());
     vi.advanceTimersByTime(20_000);
     expect(rows()[0]).toMatchObject({ from: speaker, tool: { rescue: { botId: "bot-1", groupId: "room-1" } } });
+  });
+
+  it("posts nothing for Ollama turns (direct instance or injected model)", () => {
+    const configs = {
+      ollama: { driver: "openai-compat", config: { catalog: "ollama", url: "http://127.0.0.1:11434/v1" } },
+      localPort: { driver: "openai-compat", config: { url: "http://127.0.0.1:11434/v1" } },
+      openrouter: { driver: "openai-compat", config: { url: "https://openrouter.ai/api/v1" } },
+      opencodeGo: { driver: "opencodeGo", config: {} },
+    };
+    const ollamaBot = { id: "bot-1", name: "Maus", modelSelection: { instanceId: "ollama", model: "ministral-3:14b" } };
+    const direct = harness({
+      bot: ollamaBot,
+      runningEngine: "ollama",
+      suppressNotice: ({ instanceId, model }) => isOllamaEngine(instanceId, model, configs),
+    });
+    direct.rescue.onEvent(started());
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(direct.rows()).toEqual([]);
+
+    const injectedBot = { id: "bot-1", name: "Maus", modelSelection: { instanceId: "claude", model: "ollama::ministral-3:14b" } };
+    const injected = harness({
+      bot: injectedBot,
+      runningEngine: undefined,
+      suppressNotice: ({ instanceId, model }) => isOllamaEngine(instanceId, model, configs),
+    });
+    injected.rescue.onEvent(started());
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(injected.rows()).toEqual([]);
+
+    // Failover to a non-Ollama engine still shows the rescue notice even if the primary model used ollama::.
+    const failover = harness({
+      bot: injectedBot,
+      runningEngine: "opencodeGo",
+      suppressNotice: ({ instanceId, model }) => isOllamaEngine(instanceId, model, configs),
+    });
+    failover.rescue.onEvent(started());
+    vi.advanceTimersByTime(20_000);
+    expect(failover.rows()).toHaveLength(1);
+    expect(failover.rows()[0]!.tool?.name).toBe("notice: Maus hasn't heard back from OpenCode yet.");
+
+    expect(isOllamaEngine("localPort", undefined, configs)).toBe(true);
+    expect(isOllamaEngine("claude", "local_ollama::ministral-3:14b", configs)).toBe(true);
+    expect(isOllamaEngine("openrouter", "openai/gpt-4o", configs)).toBe(false);
+    expect(isOllamaEngine("opencodeGo", "free", configs)).toBe(false);
   });
 });

@@ -32,7 +32,7 @@ interface FakeModel { name: string; size?: number; details?: Record<string, unkn
 async function fakeOllama(options: { models?: FakeModel[]; version?: string | null; tags?: boolean; refuseThinkingTools?: boolean } = {}) {
   // Read per request, so a test can change what the server answers.
   const models = options.models ?? [];
-  const chats: Array<{ model: string; tools?: unknown[]; reasoning_effort?: string }> = [];
+  const chats: Array<{ model: string; tools?: unknown[]; reasoning_effort?: string; keep_alive?: string }> = [];
   const asked: string[] = [];
   const server = createServer(async (request, response) => {
     let data = "";
@@ -53,7 +53,7 @@ async function fakeOllama(options: { models?: FakeModel[]; version?: string | nu
     if (path === "/api/create") return json({ status: "success" });
     if (path === "/v1/models") return json({ data: models.map((model) => ({ id: model.name })) });
     if (path === "/v1/chat/completions") {
-      chats.push(JSON.parse(data) as { model: string; tools?: unknown[]; reasoning_effort?: string });
+      chats.push(JSON.parse(data) as { model: string; tools?: unknown[]; reasoning_effort?: string; keep_alive?: string });
       if (options.refuseThinkingTools && chats.at(-1)?.tools?.length && chats.at(-1)?.reasoning_effort !== "none") {
         return json({ error: { message: "Tools with reasoning_effort need /v1/responses or reasoning_effort none." } }, 400);
       }
@@ -529,9 +529,23 @@ describe("the chat engine on Ollama", () => {
         await recorder.until((event) => event.type === "turn.completed" && event.threadId === threadId);
       }
       expect(chats.map((chat) => Boolean(chat.tools?.length))).toEqual([true, false]);
+      expect(chats[0]?.keep_alive).toBe("30m");
     } finally {
       recorder.stop();
       await instance.dispose();
     }
+  });
+
+  it("caches /api/show capabilities within TTL until forgetOllamaAnswers", async () => {
+    const { url, asked } = await fakeOllama({ models: [LLAMA] });
+    const first = await probeOllama(url, { capabilities: true });
+    const second = await probeOllama(url, { capabilities: true });
+    expect(first.models[0]?.tools).toBe(true);
+    expect(second.models[0]?.tools).toBe(true);
+    expect(asked.filter((path) => path === "/api/show")).toHaveLength(1);
+
+    forgetOllamaAnswers();
+    await probeOllama(url, { capabilities: true });
+    expect(asked.filter((path) => path === "/api/show")).toHaveLength(2);
   });
 });

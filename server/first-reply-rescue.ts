@@ -5,6 +5,8 @@
 // quiet watch speaks at 60 s and 180 s).
 import { firstReplyOverName, firstReplySettledName, firstReplyWaitingName, type FirstReplyRescue } from "../shared/first-reply-rescue.ts";
 import type { RuntimeEvent } from "./contracts.ts";
+import { decodeInjectId } from "./drivers/local-inject.ts";
+import { isOllamaServer } from "./drivers/ollama.ts";
 import { openRescueMessages } from "./message-db.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 
@@ -33,6 +35,8 @@ export interface FirstReplyRescueDeps {
   engineName(instanceId: string): string;
   /** A turn nobody watches live (the harness's own upkeep, a routine run) gets no notice. */
   quiet(threadId: string): boolean;
+  /** Suppresses the notice for engines/models that routinely take longer than the 20 s threshold on cold starts (e.g. Ollama). */
+  suppressNotice?(turn: { instanceId: string; model?: string }): boolean;
   /** Whether this turn is still the one the thread is running: its end can be lost (a stop during the handshake,
    * a turn the harness retired), and a notice for a turn that is gone would be a lie. */
   live(threadId: string, turnId: string): boolean;
@@ -80,7 +84,10 @@ export function createFirstReplyRescue(deps: FirstReplyRescueDeps): { onEvent(ev
     const owner = speaker ? deps.store.bot(speaker.botId) : deps.store.botByThread(threadId);
     const bot = owner && !group ? deps.botForThread(owner.id, threadId) ?? owner : owner;
     if (!bot) return;
-    const instanceId = deps.runningEngine(threadId) ?? bot.modelSelection.instanceId;
+    const running = deps.runningEngine(threadId);
+    const instanceId = running ?? bot.modelSelection.instanceId;
+    const model = running === undefined || running === bot.modelSelection.instanceId ? bot.modelSelection.model : undefined;
+    if (deps.suppressNotice?.({ instanceId, model })) return;
     const ai = deps.engineName(instanceId);
     const request = group ? undefined : deps.requests.get(threadId);
     const requestMessageId = request && !request.stopped && request.turnId === watch.turnId ? request.messageId : undefined;
@@ -172,4 +179,16 @@ function closeLeftOpen(deps: FirstReplyRescueDeps): void {
       console.error(`first-reply rescue: could not close a notice in ${threadId}:`, error instanceof Error ? error.message : error);
     }
   }
+}
+
+/** Whether a turn's selected engine or injected model runs on Ollama. */
+export function isOllamaEngine(
+  instanceId: string,
+  model: string | undefined,
+  configs: Readonly<Record<string, { driver?: string; config?: unknown } | undefined>>,
+): boolean {
+  const entry = configs[instanceId];
+  if (entry?.driver === "openai-compat" && isOllamaServer(entry.config)) return true;
+  const injected = decodeInjectId(model);
+  return injected !== null && (injected.host === "ollama" || injected.host === "local_ollama");
 }
